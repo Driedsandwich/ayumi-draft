@@ -113,7 +113,12 @@ export function Questions({
               {p && (
                 <div>
                   <strong>{periodName(p)}</strong>
-                  <p>{p.daily.value || p.sourceQuote}</p>
+                  <p>
+                    {p.daily.value ||
+                      (p.sourceUncertain
+                        ? "期間の原文は未確認"
+                        : p.sourceQuote)}
+                  </p>
                   {(!p.care.value || p.care.value === "unknown") && (
                     <span className="tag unconfirmed">受診は未確認</span>
                   )}

@@ -3,6 +3,8 @@ import {
   restore,
   fresh,
   storageKey,
+  navigationKey,
+  clearStorage,
   sourceState,
   type State,
 } from "./client/storage";
@@ -25,7 +27,6 @@ const steps = [
   "期間と聞き返しに答える",
   "様式の順の下書きを見る",
 ];
-const navigationKey = "ayumi-draft-navigation-v1";
 function restoreNavigation(): { selected: string; offset: number } {
   try {
     const value = JSON.parse(localStorage.getItem(navigationKey) || "null");
@@ -70,6 +71,7 @@ export default function App() {
     [saved, setSaved] = useState(false);
   const panelDestination = state.mode === "live" ? destination : null;
   const [selected, setSelected] = useState(navigation.selected);
+  const clearedState = useRef<State | null>(null);
   const [resting, setResting] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
   const workflow = useRef<HTMLElement>(null);
@@ -98,6 +100,15 @@ export default function App() {
   }, []);
   useEffect(() => {
     try {
+      if (
+        state === clearedState.current ||
+        (state === loaded.state &&
+          !selected &&
+          !offset &&
+          !localStorage.getItem(storageKey) &&
+          !localStorage.getItem(navigationKey))
+      )
+        return;
       const content = JSON.stringify(state);
       if (content.length > 600000) throw Error("storage limit");
       localStorage.setItem(storageKey, content);
@@ -109,7 +120,7 @@ export default function App() {
         "端末に保存できません。画面を閉じる前に下書きを印刷してください。",
       );
     }
-  }, [state, selected, offset]);
+  }, [state, selected, offset, loaded.state]);
   useEffect(() => {
     if (pending) {
       document.getElementById("send-title")?.focus({ preventScroll: true });
@@ -201,20 +212,27 @@ export default function App() {
         throw Error("期間は60件までです。重複を整理してください。");
       setState((prev) => {
         let events = prev.events;
+        let unassigned = prev.unassigned;
         if (task.purpose === "patch")
           events = applyPatches(events, result.data as Patch[]);
         else {
-          const incoming = (result.data as Extraction).events;
-          if (task.purpose === "replace") events = incoming;
-          else {
+          const extraction = result.data as Extraction;
+          if (task.purpose === "replace") {
+            events = extraction.events;
+            unassigned = extraction.unassigned;
+          } else {
             const max = Math.max(
               0,
               ...events.map((e) => Number(e.id.slice(1))),
             );
             events = [
               ...events,
-              ...incoming.map((e, i) => ({ ...e, id: `e${max + i + 1}` })),
+              ...extraction.events.map((e, i) => ({
+                ...e,
+                id: `e${max + i + 1}`,
+              })),
             ];
+            unassigned = [...unassigned, ...extraction.unassigned];
           }
         }
         const answers = task.purpose === "replace" ? {} : { ...prev.answers };
@@ -235,6 +253,7 @@ export default function App() {
         return {
           ...prev,
           events,
+          unassigned,
           ...sourceState(originals, events),
           step: task.purpose === "append" && prev.step === 2 ? 2 : 1,
           deferred: task.purpose === "replace" ? [] : prev.deferred,
@@ -323,14 +342,19 @@ export default function App() {
     if (!window.confirm("この端末の経過・回答・下書きをすべて消しますか？"))
       return;
     cancel();
+    const blank = fresh();
+    clearedState.current = blank;
     try {
-      localStorage.removeItem(storageKey);
-    } catch {}
-    setState(fresh());
+      clearStorage();
+      setStorageError("");
+    } catch {
+      setStorageError("端末の保存内容を消せませんでした。");
+    }
+    setState(blank);
     setSelected("");
     setOffset(0);
     setError("");
-    setStorageError("");
+    setSaved(false);
   };
   return (
     <>
@@ -600,7 +624,7 @@ export default function App() {
                 className={saved ? "save-state saved" : "save-state"}
                 role="status"
               >
-                {saved ? "✓ 途中まで保存済み" : "保存を確認中"}
+                {saved ? "✓ 途中まで保存済み" : "未保存"}
               </span>
               <button onClick={() => setResting(true)}>
                 <Icon name="bookmark" /> 保存して休む

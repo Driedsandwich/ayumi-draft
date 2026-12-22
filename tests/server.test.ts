@@ -183,6 +183,66 @@ describe("HTTP", () => {
     expect((await submit(cookie)).status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(3);
   });
+  it.each([
+    ["既定", undefined, 80],
+    ["設定値", "3", 3],
+  ] as const)(
+    "Cookieを使わない利用者にも有料AIの%sの合計上限を適用する",
+    async (_label, maximum, count) => {
+      const base = await serve();
+      configurePaidProvider();
+      vi.stubEnv("VERCEL", "1");
+      vi.stubEnv("AI_CALL_RATE_MAX", maximum);
+      vi.stubEnv("IP_RATE_MAX", "600");
+      const start = 120_001_000 + count * 600_000;
+      const now = vi.spyOn(Date, "now").mockReturnValue(start);
+      const text = "試験用の経過";
+      const blank = { value: null, quote: "" };
+      const events = [
+        {
+          sourceQuote: text,
+          start: blank,
+          end: blank,
+          care: blank,
+          hospital: blank,
+          daily: blank,
+          work: blank,
+          treatment: blank,
+        },
+      ];
+      const upstream = vi.fn(async () =>
+        Response.json({
+          choices: [{ message: { content: JSON.stringify({ events }) } }],
+        }),
+      );
+      const localFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", upstream);
+      const submit = async (client: string) => {
+        const response = await localFetch(base, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Ayumi-Destination": destination,
+            "X-Forwarded-For": client,
+          },
+          body: JSON.stringify({ kind: "extract", text }),
+        });
+        return {
+          status: response.status,
+          retry: response.headers.get("retry-after") ?? undefined,
+        };
+      };
+      for (let i = 0; i < count; i++)
+        expect((await submit(i % 2 ? "192.0.2.1" : "192.0.2.2")).status).toBe(
+          200,
+        );
+      expect(await submit("192.0.2.2")).toEqual({ status: 429, retry: "599" });
+      expect(upstream).toHaveBeenCalledTimes(count);
+      now.mockReturnValue(start + 599_000);
+      expect((await submit("192.0.2.2")).status).toBe(200);
+      expect(upstream).toHaveBeenCalledTimes(count + 1);
+    },
+  );
 });
 describe("OpenAI互換provider", () => {
   const env = {

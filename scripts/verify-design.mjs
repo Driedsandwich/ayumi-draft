@@ -219,6 +219,7 @@ try {
     };
   });
   await failed.goto("http://127.0.0.1:4179");
+  await failed.getByLabel("経過の文").fill("保存を確認するための経過。");
   await check("storage failure: successful save indicator absent", async () => {
     await expect(failed.locator(".saved")).toHaveCount(0);
     await expect(failed.getByRole("alert")).toContainText("保存できません");

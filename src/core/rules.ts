@@ -141,7 +141,15 @@ export function analyze(events: Period[], ctx: Context): Analysis {
         p,
         a && a.min > today.max ? "start" : "end",
       );
-    const mixed = careSignals(p.sourceQuote);
+    if (p.sourceUncertain)
+      add(
+        "source-uncertain",
+        `${p.id}：原文がどの期間に当てはまるか確かめてください。`,
+        p,
+        undefined,
+        "review",
+      );
+    const mixed = careSignals(p.sourceUncertain ? "" : p.sourceQuote);
     if (mixed.yes && mixed.no)
       add(
         "care-change",
@@ -226,6 +234,7 @@ export function analyze(events: Period[], ctx: Context): Analysis {
         "official",
       );
     if (
+      !p.sourceUncertain &&
       /から|〜|～/.test(p.sourceQuote) &&
       (/転院/.test(p.sourceQuote) ||
         (p.sourceQuote.match(/クリニック|病院|医院|診療所/g) || []).length > 1)
