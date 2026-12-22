@@ -1,6 +1,13 @@
 import { fields, type Context, type Period } from "../core/types";
 import { parseEvidence } from "../core/schema";
-export const storageKey = "ayumi-draft-v1";
+const storageKeys = {
+  draft: "ayumi-draft-v1",
+  navigation: "ayumi-draft-navigation-v1",
+};
+export const { draft: storageKey, navigation: navigationKey } = storageKeys;
+export function clearStorage() {
+  for (const key of Object.values(storageKeys)) localStorage.removeItem(key);
+}
 export type Snapshot = {
   job: string;
   commute: string;
@@ -26,6 +33,7 @@ export type State = {
   events: Period[];
   sources: string[];
   extractionSourceCount: number;
+  unassigned: string[];
   deferred: string[];
   answers: Record<string, string>;
   step: number;
@@ -54,6 +62,7 @@ export const fresh = (): State => ({
   events: [],
   sources: [],
   extractionSourceCount: 0,
+  unassigned: [],
   deferred: [],
   answers: {},
   step: 0,
@@ -98,6 +107,9 @@ export function restore(): { state: State; error: string } {
           s.extractionSourceCount > s.sources.length)) ||
       !Array.isArray(s.events) ||
       s.events.length > 60 ||
+      (s.unassigned !== undefined &&
+        (!Array.isArray(s.unassigned) ||
+          !s.unassigned.every((fragment) => typeof fragment === "string"))) ||
       !s.context ||
       !["firstVisit", "onset", "currentHospital", "illness", "today"].every(
         (k) =>
@@ -119,6 +131,7 @@ export function restore(): { state: State; error: string } {
         !/^e\d+$/.test(e.id) ||
         ids.has(e.id) ||
         typeof e.sourceQuote !== "string" ||
+        (e.sourceUncertain !== undefined && e.sourceUncertain !== true) ||
         !all.includes(e.sourceQuote)
       )
         throw Error();

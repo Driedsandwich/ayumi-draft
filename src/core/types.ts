@@ -12,6 +12,7 @@ export type Evidence = { value: string | null; quote: string };
 export type Period = {
   id: string;
   sourceQuote: string;
+  sourceUncertain?: true;
   start: Evidence;
   end: Evidence;
   care: Evidence;
@@ -20,7 +21,7 @@ export type Period = {
   work: Evidence;
   treatment: Evidence;
 };
-export type Extraction = { events: Period[] };
+export type Extraction = { events: Period[]; unassigned: string[] };
 export type Answer = { eventId: string; field: Field; text: string };
 export type Patch = { eventId: string; field: Field; evidence: Evidence };
 export type Operation =

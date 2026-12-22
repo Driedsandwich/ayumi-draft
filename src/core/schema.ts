@@ -1,5 +1,6 @@
 import { careSignals } from "./care";
 import {
+  empty,
   fields,
   type Evidence,
   type Period,
@@ -47,6 +48,24 @@ export function parseEvidence(
   } else if (!f.quote.includes(f.value)) throw Error("値が引用にありません。");
   return { value: f.value, quote: f.quote };
 }
+
+function* quoteOffsets(source: string, quote: string) {
+  for (
+    let at = source.indexOf(quote);
+    at !== -1;
+    at = source.indexOf(quote, at + 1)
+  )
+    yield at;
+}
+
+// 文や行の先頭にある時期の目印を、期間の引用とは別に拾う。
+const periodDate =
+  /(?:(?:昭和|平成|令和)(?:元|\d{1,2})|\d{4})年(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|翌年/;
+const periodStart = new RegExp(
+  String.raw`(?:^|(?<=[。！？!?；;\n]))[^\S\n]*(?:[・●-][^\S\n]*)?(?:(?:${periodDate.source})(?=から|以降|は|も|[〜～~、,:：])|高[123１２３]の)`,
+  "g",
+);
+
 export function parseExtraction(v: unknown, source: string): Extraction {
   const data = obj(v);
   if (!Array.isArray(data.events) || data.events.length > 60)
@@ -69,7 +88,66 @@ export function parseExtraction(v: unknown, source: string): Extraction {
   });
   if (!events.length && source.trim())
     throw Error("期間が読み取れませんでした。");
-  return { events };
+
+  const boundaries = [...source.matchAll(periodStart)].map((m) => m.index);
+  const counts = new Int32Array(source.length + 1);
+  const positions = events.map((p) => {
+    const starts = [...quoteOffsets(source, p.sourceQuote)];
+    for (const start of starts) {
+      counts[start]++;
+      counts[start + p.sourceQuote.length]--;
+    }
+    return starts.length === 1 ? starts[0] : undefined;
+  });
+  const shared = new Uint32Array(source.length + 1);
+  let count = 0;
+  for (let i = 0; i < source.length; i++) {
+    count += counts[i];
+    shared[i + 1] = shared[i] + Number(count > 1);
+  }
+  const assigned = new Uint8Array(source.length);
+  for (const [i, p] of events.entries()) {
+    const start = positions[i];
+    const end = (start ?? 0) + p.sourceQuote.length;
+    const anchored =
+      start !== undefined &&
+      !boundaries.some(
+        (at) => start < at && at < end && source.slice(start, at).trim(),
+      ) &&
+      !positions.some(
+        (other, j) =>
+          i !== j &&
+          other !== undefined &&
+          start <= other &&
+          other + events[j].sourceQuote.length <= end,
+      );
+    if (!anchored || shared[end] !== shared[start]) p.sourceUncertain = true;
+    if (anchored)
+      for (let at = start; at < end; at++)
+        if (shared[at] === shared[at + 1]) assigned[at] = 1;
+    for (const key of fields) {
+      const { quote } = p[key];
+      if (
+        quote &&
+        (!anchored ||
+          [...quoteOffsets(p.sourceQuote, quote)].some(
+            (offset) =>
+              shared[start + offset] !== shared[start + offset + quote.length],
+          ))
+      )
+        p[key] = empty();
+    }
+  }
+  const unassigned: string[] = [];
+  let from = 0;
+  for (let i = 0; i <= source.length; i++) {
+    if (!assigned[i] && i < source.length) continue;
+    const fragment = source.slice(from, i);
+    // 引用の間に残った空白と句読点だけの切れ端は、確かめる物が無いので出さない。
+    if (/[^\s\p{P}]/u.test(fragment)) unassigned.push(fragment);
+    from = i + 1;
+  }
+  return { events, unassigned };
 }
 export function parsePatches(
   v: unknown,

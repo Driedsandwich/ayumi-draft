@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { clearStorage } from "./client/storage";
 import "./styles.css";
 class Boundary extends React.Component<
   { children: React.ReactNode },
@@ -19,7 +20,7 @@ class Boundary extends React.Component<
         <button
           onClick={() => {
             if (confirm("保存した内容を消してやり直しますか？")) {
-              localStorage.removeItem("ayumi-draft-v1");
+              clearStorage();
               location.reload();
             }
           }}

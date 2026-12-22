@@ -58,6 +58,15 @@ function parseEvidence(v, field, source) {
   } else if (!f.quote.includes(f.value)) throw Error("\u5024\u304C\u5F15\u7528\u306B\u3042\u308A\u307E\u305B\u3093\u3002");
   return { value: f.value, quote: f.quote };
 }
+function* quoteOffsets(source, quote) {
+  for (let at = source.indexOf(quote); at !== -1; at = source.indexOf(quote, at + 1))
+    yield at;
+}
+var periodDate = /(?:(?:昭和|平成|令和)(?:元|\d{1,2})|\d{4})年(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|翌年/;
+var periodStart = new RegExp(
+  String.raw`(?:^|(?<=[。！？!?；;\n]))[^\S\n]*(?:[・●-][^\S\n]*)?(?:(?:${periodDate.source})(?=から|以降|は|も|[〜～~、,:：])|高[123１２３]の)`,
+  "g"
+);
 function parseExtraction(v, source) {
   const data = obj(v);
   if (!Array.isArray(data.events) || data.events.length > 60)
@@ -75,7 +84,53 @@ function parseExtraction(v, source) {
   });
   if (!events.length && source.trim())
     throw Error("\u671F\u9593\u304C\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
-  return { events };
+  const boundaries = [...source.matchAll(periodStart)].map((m) => m.index);
+  const counts = new Int32Array(source.length + 1);
+  const positions = events.map((p) => {
+    const starts = [...quoteOffsets(source, p.sourceQuote)];
+    for (const start of starts) {
+      counts[start]++;
+      counts[start + p.sourceQuote.length]--;
+    }
+    return starts.length === 1 ? starts[0] : void 0;
+  });
+  const shared = new Uint32Array(source.length + 1);
+  let count = 0;
+  for (let i = 0; i < source.length; i++) {
+    count += counts[i];
+    shared[i + 1] = shared[i] + Number(count > 1);
+  }
+  const assigned = new Uint8Array(source.length);
+  for (const [i, p] of events.entries()) {
+    const start = positions[i];
+    const end = (start ?? 0) + p.sourceQuote.length;
+    const anchored = start !== void 0 && !boundaries.some(
+      (at) => start < at && at < end && source.slice(start, at).trim()
+    ) && !positions.some(
+      (other, j) => i !== j && other !== void 0 && start <= other && other + events[j].sourceQuote.length <= end
+    );
+    if (!anchored || shared[end] !== shared[start]) p.sourceUncertain = true;
+    if (anchored) {
+      for (let at = start; at < end; at++)
+        if (shared[at] === shared[at + 1]) assigned[at] = 1;
+    }
+    for (const key of fields) {
+      const { quote } = p[key];
+      if (quote && (!anchored || [...quoteOffsets(p.sourceQuote, quote)].some(
+        (offset) => shared[start + offset] !== shared[start + offset + quote.length]
+      )))
+        p[key] = empty();
+    }
+  }
+  const unassigned = [];
+  let from = 0;
+  for (let i = 0; i <= source.length; i++) {
+    if (!assigned[i] && i < source.length) continue;
+    const fragment = source.slice(from, i);
+    if (/[^\s\p{P}]/u.test(fragment)) unassigned.push(fragment);
+    from = i + 1;
+  }
+  return { events, unassigned };
 }
 function parsePatches(v, op) {
   const data = obj(v);

@@ -186,6 +186,107 @@ describe("引用とJSON", () => {
     const r = parseExtraction(mockExtract(text), text);
     expect(r.events[0].hospital.value).toBe("A病院");
   });
+  it("重なる期間は共有する引用だけを未確認にする", () => {
+    const first = "朝は起きられなかった。";
+    const shared = "外出には付き添いが必要だった。";
+    const last = "仕事に戻った。";
+    const source = first + shared + last;
+    const left = mockExtract(first + shared).events[0];
+    const right = mockExtract(shared + last).events[0];
+    left.daily = right.daily = evidence(shared);
+    const result = parseExtraction({ events: [left, right] }, source);
+    expect(result.events.map((p) => p.daily)).toEqual([empty(), empty()]);
+    expect(result.events[1].work).toEqual(right.work);
+    expect(result).toMatchObject({ unassigned: [shared] });
+  });
+  it("別の期間をすっぽり含む引用では広い方の欄を未確認にする", () => {
+    const first = "北医院に通院した。";
+    const middle = "外出に付き添いが必要だった。";
+    const last = "仕事に戻った。";
+    const source = first + middle + last;
+    const outer = mockExtract(source).events[0];
+    const inner = mockExtract(middle).events[0];
+    const result = parseExtraction({ events: [outer, inner] }, source);
+    expect(result.events[0]).toMatchObject({
+      hospital: empty(),
+      work: empty(),
+      sourceUncertain: true,
+    });
+    expect(result).toMatchObject({ unassigned: [source] });
+  });
+  it("明示された時期の区切りをまたぐ引用は本人確認に回す", () => {
+    const first = "2020年から、北医院に通院した。";
+    const second = "2021年から、南医院で治療した。";
+    const third = "2022年から、仕事を休んだ。";
+    const source = [first, second, third].join("\n");
+    const row = mockExtract(first).events[0];
+    row.sourceQuote = source;
+    row.treatment = { value: "治療した", quote: second + "\n" + third };
+    row.hospital = evidence("南医院");
+    row.work = evidence("仕事を休んだ");
+    const result = parseExtraction({ events: [row] }, source);
+    expect(result.events[0]).toMatchObject({
+      treatment: empty(),
+      hospital: empty(),
+      work: empty(),
+      sourceUncertain: true,
+    });
+    expect(result).toMatchObject({ unassigned: [source] });
+  });
+  it("どの期間にも入らない原文を空白や改行も含めて残す", () => {
+    const first = "2020年は通院した。";
+    const missing = "\n  2021年は仕事を休んだ。\n";
+    const last = "2022年はまた働いた。";
+    const { events } = mockExtract(first + "\n" + last);
+    expect(parseExtraction({ events }, first + missing + last)).toMatchObject({
+      unassigned: [missing],
+    });
+  });
+  it("引用の間の空白と句読点だけの切れ端は残さない", () => {
+    const first = "2020年は通院した";
+    const last = "2022年はまた働いた";
+    const events = [first, last].flatMap((text) => mockExtract(text).events);
+    expect(parseExtraction({ events }, `${first}。\n${last}。`)).toMatchObject({
+      unassigned: [],
+    });
+    expect(
+      parseExtraction({ events }, `${first}。\n${last}。家で寝ていた。`),
+    ).toMatchObject({ unassigned: ["。家で寝ていた。"] });
+  });
+  it("同じ引用が複数の場所にあるときは期間の場所を決めつけない", () => {
+    const first = "2020年は北医院に通院した。";
+    const second = "2021年も北医院に通院した。";
+    const row = mockExtract("北医院に通院した。").events[0];
+    const result = parseExtraction({ events: [row] }, first + "\n" + second);
+    expect(result.events[0].hospital).toEqual(empty());
+    expect(result).toMatchObject({ unassigned: [first + "\n" + second] });
+  });
+  it("同じ医院名は場所が明らかな各期間で使える", () => {
+    const text = "2020年は、北医院に通院した。\n2021年も、北医院に通院した。";
+    const { events } = mockExtract(text);
+    const result = parseExtraction({ events: [...events].reverse() }, text);
+    expect(result.events.map((p) => p.hospital.value)).toEqual([
+      "北医院",
+      "北医院",
+    ]);
+  });
+  it("一つの期間の中で日付のある治療経過を使える", () => {
+    const visit = "2021年6月に検査を受けた。";
+    const source = "2020年から現在まで、北医院に通院した。" + visit;
+    const row = mockExtract(source).events[0];
+    row.sourceQuote = source;
+    row.treatment = evidence(visit);
+    const result = parseExtraction({ events: [row] }, source);
+    expect(result.events[0].treatment).toEqual(row.treatment);
+    expect(result).toMatchObject({ unassigned: [] });
+  });
+  it("同じ期間の受診と卒業後の就労の記述を使える", () => {
+    const source = "高3の5月に、北医院を受診した。卒業後に就職した。";
+    const raw = mockExtract(source);
+    const result = parseExtraction(raw, source);
+    expect(result.events[0].hospital.value).toBe("北医院");
+    expect(result.events[0].work.value).toBe("卒業後に就職した");
+  });
   it("原文にない引用を拒否", () => {
     const r = mockExtract(text);
     r.events[0].daily = { value: "寝たきり", quote: "寝たきり" };

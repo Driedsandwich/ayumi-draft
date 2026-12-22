@@ -144,7 +144,65 @@ test("削除した情報が再読込で戻らない", async ({ page }) => {
   await expect(page.getByLabel("経過の文")).toHaveValue("");
   expect(
     await page.evaluate(() => localStorage.getItem("ayumi-draft-v1")),
-  ).not.toContain("ふたば");
+  ).toBeNull();
+});
+const navigationKey = "ayumi-draft-navigation-v1";
+const otherKey = "another-app";
+async function expectOnlyOtherAppStorage(page: Page) {
+  expect(
+    await page.evaluate(
+      ([draft, navigation, other]) =>
+        [draft, navigation, other].map((key) => localStorage.getItem(key)),
+      [storageKey, navigationKey, otherKey],
+    ),
+  ).toEqual([null, null, "keep"]);
+}
+
+test("設定でこのアプリの保存だけを消す", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("経過の文").fill(source);
+  await organize(page);
+  await page.evaluate((key) => localStorage.setItem(key, "keep"), otherKey);
+  page.on("dialog", (d) => d.accept());
+  await openSettings(page);
+  await page.getByRole("button", { name: "保存した内容を消す" }).click();
+  await expect(page.getByLabel("経過の文")).toHaveValue("");
+  await expectOnlyOtherAppStorage(page);
+  await page.reload();
+  await expect(page.getByLabel("経過の文")).toHaveValue("");
+  await expectOnlyOtherAppStorage(page);
+});
+
+test("画面の復旧時もこのアプリの保存だけを消す", async ({ page }) => {
+  let firstLoad = true;
+  await page.route("**/src/App.tsx*", async (route) => {
+    if (!firstLoad) return route.continue();
+    firstLoad = false;
+    return route.fulfill({
+      contentType: "application/javascript",
+      body: 'export default function App() { throw Error("試験用の描画エラー"); }',
+    });
+  });
+  await page.addInitScript(
+    ([draft, navigation, other]) => {
+      if (localStorage.getItem(other)) return;
+      localStorage.setItem(other, "keep");
+      localStorage.setItem(draft, "試験用の下書き");
+      localStorage.setItem(
+        navigation,
+        JSON.stringify({ selected: "e1", offset: 1 }),
+      );
+    },
+    [storageKey, navigationKey, otherKey],
+  );
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "画面を開き直してください" }),
+  ).toBeVisible();
+  page.on("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "保存内容を消してやり直す" }).click();
+  await expect(page.getByLabel("経過の文")).toHaveValue("");
+  await expectOnlyOtherAppStorage(page);
 });
 test("AI送信の同意と通信エラーで前の下書きを保持", async ({ page }) => {
   let posts = 0;
@@ -217,6 +275,49 @@ test("本番経路の応答をブラウザーでも検査", async ({ page }) => 
     })
     .click();
   await expect(page.getByRole("heading", { name: "ひとつ確認" })).toBeVisible();
+});
+
+test("下書きに未確認の欄と割り当てていない原文を表示する", async ({ page }) => {
+  const first = "2020年は北医院に通院した。";
+  const middle = "2021年は仕事を休んだ。";
+  const last = "2022年も北医院に通院した。";
+  const history = [first, middle, last].join("\n");
+  const { events } = mockExtract([first, last].join("\n"));
+  events[0].sourceQuote = first + "\n" + middle;
+  events[0].work = { value: "仕事を休んだ", quote: middle };
+  await page.route("**/api/analyze", (route) =>
+    route.fulfill({
+      json:
+        route.request().method() === "GET"
+          ? {
+              provider: "openai",
+              destination: "https://synthetic-test.example",
+            }
+          : { data: { events }, provider: "openai", calls: 1 },
+    }),
+  );
+  await page.goto("/");
+  await openSettings(page);
+  await page.getByLabel("整理の方法").selectOption("live");
+  await page.getByLabel("経過の文").fill(history);
+  await page.getByRole("button", { name: "内容を確認して進む" }).click();
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: /^AI で読む/ }).click();
+  await page.getByRole("button", { name: "下書きを見る →" }).click();
+  const unassigned = page.getByRole("region", {
+    name: "期間に結びつけられなかった原文",
+  });
+  for (let i = 0; i < 2; i++) {
+    await expect(unassigned).toBeVisible();
+    expect(await unassigned.locator("blockquote").textContent()).toBe(
+      first + "\n" + middle + "\n",
+    );
+    await expect(page.locator(".period-table")).not.toContainText(
+      "仕事を休んだ",
+    );
+    await expect(page.locator(".period").last()).toContainText("北医院");
+    if (i === 0) await page.reload();
+  }
 });
 
 const firstDestination = "https://first-test.example";

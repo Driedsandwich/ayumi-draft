@@ -12,6 +12,9 @@ import { BackFields, activities } from "./BackFields";
 import { Icon } from "./Icon";
 import { sources } from "../core/sources";
 import { displayDate, gapIssues } from "./Timeline";
+const personalQuote = (p: Period) =>
+  p.daily.quote || (p.sourceUncertain ? "" : p.sourceQuote);
+
 function PeriodCard({
   p,
   today,
@@ -62,13 +65,16 @@ function PeriodCard({
           </div>
         ))}
       </dl>
-      <blockquote className="personal-quote">
-        本人の言葉：<q>{p.daily.quote || p.sourceQuote}</q>
-      </blockquote>
+      {personalQuote(p) && (
+        <blockquote className="personal-quote">
+          本人の言葉：<q>{personalQuote(p)}</q>
+        </blockquote>
+      )}
       <details className="no-print">
         <summary>原文の引用を確かめる</summary>
         <p>
-          <strong>この期間の原文</strong>：{p.sourceQuote}
+          <strong>この期間の原文</strong>：
+          {p.sourceUncertain ? "期間とのつながりを本人に確認" : p.sourceQuote}
         </p>
         {fields.map((f) => (
           <p key={f}>
@@ -235,18 +241,38 @@ export function Draft({
                     {p.treatment.value || "未記入（本人に確認）"}
                   </td>
                 </tr>
-                <tr className="quote-row">
-                  <td colSpan={5}>
-                    本人の言葉：<q>{p.daily.quote || p.sourceQuote}</q>
-                  </td>
-                </tr>
-                <tr className="print-source">
-                  <td colSpan={5}>元の経過：{p.sourceQuote}</td>
-                </tr>
+                {personalQuote(p) && (
+                  <tr className="quote-row">
+                    <td colSpan={5}>
+                      本人の言葉：<q>{personalQuote(p)}</q>
+                    </td>
+                  </tr>
+                )}
+                {!p.sourceUncertain && (
+                  <tr className="print-source">
+                    <td colSpan={5}>元の経過：{p.sourceQuote}</td>
+                  </tr>
+                )}
               </Fragment>
             ))}
           </tbody>
         </table>
+        {state.unassigned.length > 0 && (
+          <section
+            className="notice no-print"
+            aria-labelledby="unassigned-history"
+          >
+            <h2 id="unassigned-history">期間に結びつけられなかった原文</h2>
+            <p>
+              どの期間の経過かを確かめ、必要に応じて下の欄から追記してください。
+            </p>
+            {state.unassigned.map((fragment, i) => (
+              <blockquote key={i} style={{ whiteSpace: "pre-wrap" }}>
+                {fragment}
+              </blockquote>
+            ))}
+          </section>
+        )}
         <section className="consultation">
           <h2>
             <Icon name="document" /> 医師・社会保険労務士に見せる要点
