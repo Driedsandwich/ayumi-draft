@@ -66,7 +66,7 @@ JSON mode (`response_format: json_object`) と `max_tokens` に対応する接�
 
 ## Vercelへの配置
 
-このフォルダが独立した新しいリポジトリです。新しいGitリモートへ push し、このフォルダをプロジェクトのルートとして Vercel に登録します。フレームワークはVite、Node.jsは22系、ビルドは `npm run build`、出力は `dist`。`vercel.json` を同梱しています。APIは esbuild で生成する **`api/analyze.js` 1本**です。
+自分の環境に置く場合は、このリポジトリをフォークし、リポジトリのルートをプロジェクトのルートとして Vercel に登録します。フレームワークはVite、Node.jsは22系、ビルドは `npm run build`、出力は `dist`。`vercel.json` を同梱しています。APIは esbuild で生成する **`api/analyze.js` 1本**です。
 
 環境変数なしなら公開先も鍵なしで利用できます。実AIを使う場合は Vercel のサーバー環境変数を設定して再デプロイします。デプロイ後は `/api/analyze` のGETでproviderと送信先のホストを確認し、[審査台本](eval/SCENARIOS.md) を公開URLで一巡してください。公開デモの上での審査台本の通し確認と、運用基盤の保持条件は未確認です。
 
@@ -118,7 +118,7 @@ AIの値は抽出的です。読みやすい言い換えをAIに自由生成さ�
 
 ## 試験・評価
 
-詳細は [検証結果](docs/VERIFICATION.md)、[評価台本](eval/SCENARIOS.md)、[手作り正解表](eval/GOLDEN_TABLES.md)、[機械可読評価結果](eval/results.mock.json) を参照してください。実AIの結果は末尾の「実AIでの評価」にあります（結果のファイルは公開していません）。
+詳細は [検証結果](docs/VERIFICATION.md)、[評価台本](eval/SCENARIOS.md)、[手作り正解表](eval/GOLDEN_TABLES.md)、[機械可読評価結果](eval/results.mock.json) を参照してください。実AIの結果は末尾の「実AIでの評価」にあります（結果のファイルは公開していません）。`docs/` の検証記録と `docs/REAL_EVAL_STATUS.json` にある「実AI評価は未実施」（`not_run`）は、公開前の時点の記録です。
 
 `npm test` は日付の精度・期間の境界・空白/重なり/内包・初診日の矛盾・引用・回答反映・最大2回・HTTP・回数制限を試験します。ブラウザー試験はデスクトップと390px幅で、見本3件、未知の入力、回答反映、保存再開、削除、同意、通信エラー、壊れた保存からの復帰、印刷を確認します。本番経路のブラウザー試験では模擬HTTP応答を使い、実モデルの精度検証とは分離しています。
 
