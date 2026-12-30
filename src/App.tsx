@@ -5,13 +5,14 @@ import {
   storageKey,
   navigationKey,
   clearStorage,
+  editTextKey,
   sourceState,
   type State,
 } from "./client/storage";
 import { samples } from "./config/samples";
 import { analyze, applyPatches } from "./core/rules";
 import { parseOutput } from "./core/schema";
-import { mockProvider } from "./core/mock";
+import { clearsField, mockProvider } from "./core/mock";
 import { runOperation } from "./core/pipeline";
 import type { Operation, Extraction, Patch, Issue, Field } from "./core/types";
 import { Input } from "./ui/Input";
@@ -40,7 +41,11 @@ function restoreNavigation(): { selected: string; offset: number } {
   } catch {}
   return { selected: "", offset: 0 };
 }
-type Pending = { op: Operation; purpose: "replace" | "append" | "patch" };
+type Pending = {
+  op: Operation;
+  purpose: "replace" | "append" | "patch";
+  answerKey?: string;
+};
 async function readDestination(signal?: AbortSignal): Promise<string | null> {
   const timeout = AbortSignal.timeout(5000);
   try {
@@ -68,9 +73,10 @@ export default function App() {
     [busy, setBusy] = useState(false),
     [offset, setOffset] = useState(navigation.offset),
     [destination, setDestination] = useState<string | null>(null),
-    [saved, setSaved] = useState(false);
+    [saved, setSaved] = useState(Boolean(loaded.saved));
   const panelDestination = state.mode === "live" ? destination : null;
   const [selected, setSelected] = useState(navigation.selected);
+  const savedState = useRef(loaded.state);
   const clearedState = useRef<State | null>(null);
   const [resting, setResting] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
@@ -94,7 +100,18 @@ export default function App() {
     generation = useRef(0),
     panel = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const change = (s: Partial<State>) => setState((prev) => ({ ...prev, ...s }));
+  const change = (s: Partial<State>) => {
+    if (pending) {
+      const key = pending.answerKey;
+      const changed = key
+        ? s.answers && s.answers[key] !== state.answers[key]
+        : pending.purpose === "replace"
+          ? s.text !== undefined && s.text !== state.text
+          : s.extra !== undefined && s.extra !== state.extra;
+      if (changed) setPending(null);
+    }
+    setState((prev) => ({ ...prev, ...s }));
+  };
   useEffect(() => {
     void readDestination().then(setDestination);
   }, []);
@@ -103,16 +120,20 @@ export default function App() {
       if (
         state === clearedState.current ||
         (state === loaded.state &&
-          !selected &&
-          !offset &&
-          !localStorage.getItem(storageKey) &&
-          !localStorage.getItem(navigationKey))
+          selected === navigation.selected &&
+          offset === navigation.offset) ||
+        (loaded.error &&
+          savedState.current === loaded.state &&
+          !state.text.trim() &&
+          !state.events.length)
       )
         return;
       const content = JSON.stringify(state);
       if (content.length > 600000) throw Error("storage limit");
       localStorage.setItem(storageKey, content);
+      savedState.current = state;
       localStorage.setItem(navigationKey, JSON.stringify({ selected, offset }));
+      if (loaded.error) setStorageError("");
       setSaved(true);
     } catch {
       setSaved(false);
@@ -120,7 +141,7 @@ export default function App() {
         "端末に保存できません。画面を閉じる前に下書きを印刷してください。",
       );
     }
-  }, [state, selected, offset, loaded.state]);
+  }, [state, selected, offset, loaded, navigation]);
   useEffect(() => {
     if (pending) {
       document.getElementById("send-title")?.focus({ preventScroll: true });
@@ -136,13 +157,17 @@ export default function App() {
       if (returnFocus.current?.isConnected) returnFocus.current.focus();
     });
   };
-  const prepare = (op: Operation, purpose: Pending["purpose"]) => {
+  const prepare = (
+    op: Operation,
+    purpose: Pending["purpose"],
+    answerKey?: string,
+  ) => {
     returnFocus.current =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
     setError("");
-    setPending({ op, purpose });
+    setPending({ op, purpose, answerKey });
   };
   const send = async (confirmedDestination: string | null) => {
     if (
@@ -205,6 +230,24 @@ export default function App() {
         };
       }
       if (version !== generation.current) return;
+      if (task.op.kind === "answers") {
+        for (const { eventId, field, evidence } of result.data as Patch[]) {
+          const previous = state.events.find((event) => event.id === eventId);
+          if (!previous?.[field].value || evidence.value) continue;
+          const text = task.op.answers.find(
+            (a) => a.eventId === eventId && a.field === field,
+          )!.text;
+          const date = field === "start" || field === "end";
+          if (
+            !clearsField(text) &&
+            !(date && /^空欄に(?:する|します|してください)[。．.]?$/.test(text.trim()))
+          ) {
+            throw Error(
+              "書き直しを読み取れませんでした。今の下書きと入力は残っています。空に戻す場合は「空欄にする」と書いてください。",
+            );
+          }
+        }
+      }
       if (
         task.purpose === "append" &&
         state.events.length + (result.data as Extraction).events.length > 60
@@ -236,12 +279,13 @@ export default function App() {
           }
         }
         const answers = task.purpose === "replace" ? {} : { ...prev.answers };
+        if (task.answerKey) delete answers[task.answerKey];
         if (task.op.kind === "answers")
           for (const a of task.op.answers) {
             for (const key of Object.keys(answers))
               if (
-                key.endsWith(`:${a.eventId}:${a.field}`) ||
-                key === `edit-text-${a.eventId}`
+                !key.startsWith("edit-text:") &&
+                key.endsWith(`:${a.eventId}:${a.field}`)
               )
                 delete answers[key];
           }
@@ -258,7 +302,7 @@ export default function App() {
           step: task.purpose === "append" && prev.step === 2 ? 2 : 1,
           deferred: task.purpose === "replace" ? [] : prev.deferred,
           answers,
-          extra: task.purpose === "patch" ? prev.extra : "",
+          extra: task.purpose === "patch" || task.answerKey ? prev.extra : "",
           lastProvider: result.provider,
           lastCalls: result.calls,
         };
@@ -281,7 +325,7 @@ export default function App() {
   };
   const answer = (q: Issue) => {
     const text = state.answers[q.id];
-    if (q.kind === "add") prepare({ kind: "extract", text }, "append");
+    if (q.kind === "add") prepare({ kind: "extract", text }, "append", q.id);
     else if (q.eventId && q.field)
       prepare(
         {
@@ -289,12 +333,14 @@ export default function App() {
           answers: [{ eventId: q.eventId, field: q.field, text }],
         },
         "patch",
+        q.id,
       );
   };
   const edit = (id: string, field: Field, text: string) =>
     prepare(
       { kind: "answers", answers: [{ eventId: id, field, text }] },
       "patch",
+      editTextKey(id, field),
     );
   const result = analyze(state.events, state.context);
   const isSample = samples.some((s) => s.text === state.text);
@@ -338,23 +384,40 @@ export default function App() {
     setError("");
     requestAnimationFrame(() => document.getElementById("history")?.focus());
   };
-  const clear = () => {
-    if (!window.confirm("この端末の経過・回答・下書きをすべて消しますか？"))
-      return;
+  const resetDraft = () => {
     cancel();
     const blank = fresh();
     clearedState.current = blank;
-    try {
-      clearStorage();
-      setStorageError("");
-    } catch {
-      setStorageError("端末の保存内容を消せませんでした。");
-    }
     setState(blank);
     setSelected("");
     setOffset(0);
     setError("");
+    setStorageError("");
     setSaved(false);
+  };
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.storageArea !== localStorage ||
+        event.key !== storageKey ||
+        event.newValue !== null ||
+        localStorage.getItem(storageKey) !== null
+      )
+        return;
+      resetDraft();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  const clear = () => {
+    if (!window.confirm("この端末の経過・回答・下書きをすべて消しますか？"))
+      return;
+    resetDraft();
+    try {
+      clearStorage();
+    } catch {
+      setStorageError("端末の保存内容を消せませんでした。");
+    }
   };
   return (
     <>
@@ -558,6 +621,14 @@ export default function App() {
                 )}
                 {state.step === 2 && (
                   <Draft
+                    review={() => {
+                      const allDeferred = result.issues.every((q) =>
+                        state.deferred.includes(q.id),
+                      );
+                      if (allDeferred) setOffset(0);
+                      change(allDeferred ? { step: 1, deferred: [] } : { step: 1 });
+                      setPending(null);
+                    }}
                     restart={() => {
                       change({ step: 0 });
                       setSelected("");
@@ -578,8 +649,14 @@ export default function App() {
                         )
                       ) {
                         const events = state.events.filter((e) => e.id !== id);
+                        if (selected === id) setSelected("");
+                        const answers = { ...state.answers };
+                        delete answers[`edit-field-${id}`];
+                        for (const key of Object.keys(answers))
+                          if (key.split(":").includes(id)) delete answers[key];
                         change({
                           events,
+                          answers,
                           ...sourceState(
                             state.sources.slice(0, state.extractionSourceCount),
                             events,

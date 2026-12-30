@@ -522,3 +522,99 @@ it("日付がそろえば年月順に並べる", () => {
   expect(analyze(events, ctx).events.map((e) => e.id)).toEqual(["e1", "e2"]);
   expect(codes(events)).not.toContain("gap");
 });
+
+it("通学だけの経過を受診とせず、本人の通院は残す", () => {
+  const school = "2023年4月から現在まで、学校に通っていた。";
+  expect(mockExtract(school).events[0].care.value).toBe("unknown");
+  const guessed = { value: "yes", quote: "通っていた" };
+  expect(parseEvidence(guessed, "care", school).value).toBe("unknown");
+  const both = `${school} 青葉医院に毎週通っていた。`;
+  expect(mockExtract(both).events[0].care.value).toBe("yes");
+  expect(parseEvidence(guessed, "care", both).value).toBe("yes");
+});
+
+it("日付の数字の途中で切った引用を受け入れない", () => {
+  const text = "2024年4月28日から青葉医院へ通院した。";
+  const event = { ...mockExtract(text).events[0], start: evidence("8日") };
+  expect(() => parseExtraction({ events: [event] }, text)).toThrow("途中");
+  const op = {
+    kind: "answers",
+    answers: [{ eventId: "e1", field: "start", text }],
+  } as const;
+  const patch = { eventId: "e1", field: "start", evidence: evidence("8日") };
+  expect(() =>
+    parsePatches({ patches: [patch] }, { ...op, answers: [...op.answers] }),
+  ).toThrow("途中");
+  expect(parseExtraction(mockExtract(text), text).events[0].start.value).toBe(
+    "2024年4月28日",
+  );
+});
+
+it("終わりが不明な期間があれば入力順を残す", () => {
+  const newer = { ...period("2022年4月1日", "現在"), end: empty() };
+  const older = period("2020年1月1日", "2020年12月31日", "e2");
+  expect(analyze([newer, older], ctx).events.map((p) => p.id)).toEqual([
+    "e1",
+    "e2",
+  ]);
+  expect(codes([newer, older])).toContain("order-unknown");
+  expect(
+    analyze([period("2022年4月1日"), older], ctx).events.map((p) => p.id),
+  ).toEqual(["e2", "e1"]);
+});
+
+it("入力上限内の長い仕事の記述を引用とともに整理できる", async () => {
+  const work = "仕事を休み体調をメモしていました".repeat(300);
+  const text = `2023年4月1日から現在まで、青葉医院に通院した。${work}。`;
+  const result = await runOperation({ kind: "extract", text }, mockProvider);
+  expect(
+    (result.data as ReturnType<typeof mockExtract>).events[0].work,
+  ).toEqual(evidence(work));
+  expect(() =>
+    parseEvidence({ value: work + "追記", quote: work }, "work", text),
+  ).toThrow();
+});
+
+it("『まで』の年月を期間の始まりに入れない", async () => {
+  const text = "2023年4月まで、青葉医院に通院していた。";
+  const p = mockExtract(text).events[0];
+  expect([p.start.value, p.end.value]).toEqual([null, "2023年4月"]);
+  const answers = await mockProvider.complete({
+    kind: "answers",
+    answers: [
+      { eventId: "e1", field: "start", text },
+      { eventId: "e1", field: "end", text: "2022年3月から2023年4月までです" },
+    ],
+  });
+  expect(
+    "patches" in answers && answers.patches.map((p) => p.evidence.value),
+  ).toEqual([null, "2023年4月"]);
+});
+
+it("初診日を含む受診期間の前半を実際の受診と決めつけない", () => {
+  const settings = { ...ctx, firstVisit: "2020-06-01" };
+  const message = (end: string) =>
+    analyze([period("2020-01-01", end)], settings).issues.find(
+      (q) => q.code === "before-first",
+    )?.message;
+  expect(message("2020-12-31")).toContain("前にも同じ病気の受診があったか");
+  expect(message("2020-05-31")).toContain("前に受診があります");
+});
+
+it("年度を暦年に読み替えない", () => {
+  expect(
+    mockExtract("令和2年度は、青葉医院に通院していた。").events[0].start.value,
+  ).toBeNull();
+  const text = "2020年度からです";
+  const op = {
+    kind: "answers",
+    answers: [{ eventId: "e1", field: "start", text }],
+  } as const;
+  const patch = { eventId: "e1", field: "start", evidence: evidence("2020年") };
+  expect(() =>
+    parsePatches({ patches: [patch] }, { ...op, answers: [...op.answers] }),
+  ).toThrow("年度");
+  expect(
+    mockExtract("令和2年は、青葉医院に通院していた。").events[0].start.value,
+  ).toBe("令和2年");
+});

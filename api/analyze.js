@@ -2,12 +2,18 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 // src/core/care.ts
+function withoutSchoolAttendance(text) {
+  return text.replace(
+    /(?:学校|高校|中学|大学|幼稚園|保育園|塾)(?:に|へ)(?:は|も)?(?:毎[日週]|週に[一二三四五1-5]回)?[、 \t　]*通って(?:いた|います|いました)/g,
+    " "
+  );
+}
 function careSignals(text) {
   const no = /(?:受診|通院)(?:していなかった|していない|しなかった|なし|せず)|未受診|病院には行かなかった/.test(
     text
   );
   const yes = /(?:受診|通院|入院)(?:した|していた|している|を続け(?:た|ていた|ている)|中(?!止|断))|初診(?:だった|した|を受けた)|診察を受け(?:た|ていた|ている)|通っていた|通っています/.test(
-    text
+    withoutSchoolAttendance(text)
   );
   const unclear = (yes || no) && text.split(/[。！!\n；;]/).some(
     (sentence) => /受診|通院|初診|入院|診察|通って/.test(sentence) && /かもしれ|かどうか|(?:した|していない)か[？?]|と思う|と思われ|らしい|ようだ|予定|つもり|検討|覚えていない|分からない|わからない|不明|未確認|とは限ら|では(?:ない|なく)|(?:中|した|していた|している)ことはない/.test(
@@ -44,14 +50,15 @@ function parseEvidence(v, field, source) {
     if (f.quote !== "") throw Error("\u7A7A\u6B04\u306E\u5F15\u7528\u304C\u4E0D\u6B63\u3067\u3059\u3002");
     return { value: null, quote: "" };
   }
-  if (!f.value.trim() || f.value.length > 4e3 || !f.quote || !source.includes(f.quote))
+  if (!f.value.trim() || f.value.length > 4e3 && !(["daily", "work", "treatment"].includes(field) && f.value === f.quote) || !f.quote || !source.includes(f.quote))
     throw Error("\u539F\u6587\u306B\u5F15\u7528\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3002");
   if (field === "care") {
     if (!["yes", "no", "unknown"].includes(f.value))
       throw Error("\u53D7\u8A3A\u306E\u5F62\u304C\u5408\u3044\u307E\u305B\u3093\u3002");
     if (f.value !== "unknown") {
       const { yes, no, unclear } = careSignals(f.quote);
-      if (unclear || yes === no) return { value: "unknown", quote: f.quote };
+      if (unclear || yes === no || f.value === "yes" && /通って/.test(f.quote) && withoutSchoolAttendance(f.quote) === f.quote && !withoutSchoolAttendance(source).includes(f.quote))
+        return { value: "unknown", quote: f.quote };
       if (f.value === "yes" !== yes)
         throw Error("\u53D7\u8A3A\u306E\u5F15\u7528\u306B\u77DB\u76FE\u304C\u3042\u308A\u307E\u3059\u3002");
     }
@@ -61,6 +68,22 @@ function parseEvidence(v, field, source) {
 function* quoteOffsets(source, quote) {
   for (let at = source.indexOf(quote); at !== -1; at = source.indexOf(quote, at + 1))
     yield at;
+}
+function checkDateQuote(evidence2, field, source, excerpt = source, start = 0) {
+  const { value, quote } = evidence2;
+  if (!value || field !== "start" && field !== "end") return;
+  for (const offset of quoteOffsets(excerpt, quote)) {
+    for (const index of quoteOffsets(quote, value)) {
+      const at = start + offset + index;
+      const after = at + value.length;
+      if (/^\d/.test(value) && /\d/.test(source.charAt(at - 1))) continue;
+      if (/\d$/.test(value) && /\d/.test(source.charAt(after))) continue;
+      if (value.endsWith("\u5E74") && source.charAt(after) === "\u5EA6") continue;
+      if (/\d$/.test(value) && source.startsWith("\u5E74\u5EA6", after)) continue;
+      return;
+    }
+  }
+  throw Error("\u65E5\u4ED8\u3084\u5E74\u5EA6\u306E\u8868\u8A18\u304C\u9014\u4E2D\u3067\u5207\u308C\u3066\u3044\u307E\u3059\u3002");
 }
 var periodDate = /(?:(?:昭和|平成|令和)(?:元|\d{1,2})|\d{4})年(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|翌年/;
 var periodStart = new RegExp(
@@ -120,6 +143,8 @@ function parseExtraction(v, source) {
         (offset) => shared[start + offset] !== shared[start + offset + quote.length]
       )))
         p[key] = empty();
+      else if (anchored)
+        checkDateQuote(p[key], key, source, p.sourceQuote, start);
     }
   }
   const unassigned = [];
@@ -145,10 +170,12 @@ function parsePatches(v, op) {
     if (!a || seen.has(a.eventId + ":" + a.field))
       throw Error("\u56DE\u7B54\u306E\u5BFE\u8C61\u304C\u5408\u3044\u307E\u305B\u3093\u3002");
     seen.add(a.eventId + ":" + a.field);
+    const evidence2 = parseEvidence(x.evidence, a.field, a.text);
+    checkDateQuote(evidence2, a.field, a.text);
     return {
       eventId: a.eventId,
       field: a.field,
-      evidence: parseEvidence(x.evidence, a.field, a.text)
+      evidence: evidence2
     };
   });
 }
@@ -198,7 +225,16 @@ async function runOperation(op, provider) {
 }
 
 // src/core/mock.ts
-var datePattern = /(?:昭和|平成|令和)(?:元|\d{1,2})年(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}年(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|現在|今日/g;
+var datePattern = /(?:昭和|平成|令和)(?:元|\d{1,2})年(?!度)(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}年(?!度)(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|現在|今日/g;
+function dateRange(text) {
+  const [first, second] = text.matchAll(datePattern);
+  if (!first) return {};
+  const after = first.index + first[0].length;
+  if (/^\s*まで/.test(text.slice(after))) return { end: first[0] };
+  if (second && /から|〜|～|~/.test(text.slice(after, second.index)))
+    return { start: first[0], end: second[0] };
+  return { single: first[0] };
+}
 function care(s) {
   const { yes, no, unclear } = careSignals(s);
   return {
@@ -206,14 +242,17 @@ function care(s) {
     quote: s
   };
 }
+var clearsField = (text) => /^(?:分からない|わからない|不明|覚えていない|空欄にする)$/.test(
+  text.trim()
+);
 function mockField(text, field) {
   const s = text.trim();
-  if (/^(分からない|わからない|不明|覚えていない|空欄にする)$/.test(s))
-    return empty();
+  if (clearsField(s)) return empty();
   if (field === "care") return care(s);
   if (field === "start" || field === "end") {
-    const ds = s.match(datePattern) || [];
-    return ds[0] ? evidence(ds[0]) : empty();
+    const dates = dateRange(s);
+    const value = dates[field] ?? dates.single;
+    return value ? evidence(value) : empty();
   }
   return evidence(s);
 }
@@ -229,20 +268,17 @@ function mockExtract(text) {
     throw Error("\u671F\u9593\u304C\u591A\u3059\u304E\u307E\u3059\u300260\u4EF6\u4EE5\u5185\u306B\u5206\u3051\u3066\u6574\u7406\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
   return {
     events: unique.map((s, i) => {
-      const dates = [...s.matchAll(datePattern)];
-      const first = dates[0];
-      const second = dates[1];
-      const start = first && first[0] !== "\u73FE\u5728" && first[0] !== "\u4ECA\u65E5" ? evidence(first[0]) : empty();
-      const between = first && second ? s.slice(
-        (first.index ?? 0) + first[0].length,
-        (second.index ?? 0) + second[0].length
-      ) : "";
-      const end = second && /(?:から|〜|～|~)/.test(between) ? evidence(second[0]) : first && /^(現在|今日)$/.test(first[0]) ? evidence(first[0]) : empty();
+      const dates = dateRange(s);
+      const from = dates.start ?? dates.single;
+      const current = from === "\u73FE\u5728" || from === "\u4ECA\u65E5";
+      const to = dates.end ?? (current ? dates.single : void 0);
+      const start = from && !current ? evidence(from) : empty();
+      const end = to ? evidence(to) : empty();
       const clauses = [...s.matchAll(/[^。；;、]+/g)];
       const find = (re) => {
         const matches = clauses.filter((c) => re.test(c[0]));
-        const first2 = matches[0], last = matches.at(-1);
-        return first2 && last ? evidence(s.slice(first2.index, last.index + last[0].length).trim()) : empty();
+        const first = matches[0], last = matches.at(-1);
+        return first && last ? evidence(s.slice(first.index, last.index + last[0].length).trim()) : empty();
       };
       const h = s.match(
         /(?<![A-Za-zＡ-Ｚａ-ｚ一-龠ぁ-んァ-ヶ〇ー])[A-Za-zＡ-Ｚａ-ｚ一-龠ぁ-んァ-ヶ〇ー]+(?:クリニック|病院|医院|診療所)/
@@ -353,7 +389,10 @@ function createProvider(env = process.env, fetcher = fetch) {
       body += decoder.decode();
       try {
         const payload = JSON.parse(body);
-        const content = payload.choices?.[0]?.message?.content;
+        const choice = payload.choices?.[0];
+        if (choice?.finish_reason === "length" || choice?.finish_reason === "content_filter")
+          return null;
+        const content = choice?.message?.content;
         if (typeof content !== "string") return null;
         return JSON.parse(
           content.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "")

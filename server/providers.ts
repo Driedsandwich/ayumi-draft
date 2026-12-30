@@ -92,7 +92,13 @@ export function createProvider(
       body += decoder.decode();
       try {
         const payload = JSON.parse(body);
-        const content = payload.choices?.[0]?.message?.content;
+        const choice = payload.choices?.[0];
+        if (
+          choice?.finish_reason === "length" ||
+          choice?.finish_reason === "content_filter"
+        )
+          return null;
+        const content = choice?.message?.content;
         if (typeof content !== "string") return null;
         return JSON.parse(
           content

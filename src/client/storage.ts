@@ -1,10 +1,11 @@
-import { fields, type Context, type Period } from "../core/types";
+import { fields, type Context, type Field, type Period } from "../core/types";
 import { parseEvidence } from "../core/schema";
 const storageKeys = {
   draft: "ayumi-draft-v1",
   navigation: "ayumi-draft-navigation-v1",
 };
 export const { draft: storageKey, navigation: navigationKey } = storageKeys;
+export const editTextKey = (id: string, field: Field) => `edit-text:${id}:${field}`;
 export function clearStorage() {
   for (const key of Object.values(storageKeys)) localStorage.removeItem(key);
 }
@@ -87,7 +88,7 @@ export function sourceState(originals: string[], events: Period[]) {
     extractionSourceCount: originals.length,
   };
 }
-export function restore(): { state: State; error: string } {
+export function restore(): { state: State; error: string; saved?: true } {
   try {
     const raw = localStorage.getItem(storageKey);
     if (!raw) return { state: fresh(), error: "" };
@@ -162,6 +163,14 @@ export function restore(): { state: State; error: string } {
             ]),
           ]
         : s.sources.slice(0, s.extractionSourceCount);
+    for (const id of ids) {
+      const oldKey = `edit-text-${id}`;
+      if (!(oldKey in s.answers)) continue;
+      const chosen = s.answers[`edit-field-${id}`] as Field;
+      const key = editTextKey(id, fields.includes(chosen) ? chosen : "start");
+      s.answers[key] ??= s.answers[oldKey];
+      delete s.answers[oldKey];
+    }
     return {
       state: {
         ...fresh(),
@@ -170,6 +179,7 @@ export function restore(): { state: State; error: string } {
         context: { ...s.context, today: localToday() },
       },
       error: "",
+      saved: true,
     };
   } catch {
     return {

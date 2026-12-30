@@ -1,3 +1,10 @@
+export function withoutSchoolAttendance(text: string) {
+  return text.replace(
+    /(?:学校|高校|中学|大学|幼稚園|保育園|塾)(?:に|へ)(?:は|も)?(?:毎[日週]|週に[一二三四五1-5]回)?[、 \t　]*通って(?:いた|います|いました)/g,
+    " ",
+  );
+}
+
 // 受診の有無は、明確な表現が一方だけにある場合に確定する。
 export function careSignals(text: string) {
   const no =
@@ -6,7 +13,7 @@ export function careSignals(text: string) {
     );
   const yes =
     /(?:受診|通院|入院)(?:した|していた|している|を続け(?:た|ていた|ている)|中(?!止|断))|初診(?:だった|した|を受けた)|診察を受け(?:た|ていた|ている)|通っていた|通っています/.test(
-      text,
+      withoutSchoolAttendance(text),
     );
   const unclear =
     (yes || no) &&

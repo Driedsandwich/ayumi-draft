@@ -1,4 +1,4 @@
-import { careSignals } from "./care";
+import { careSignals, withoutSchoolAttendance } from "./care";
 import {
   empty,
   fields,
@@ -31,7 +31,8 @@ export function parseEvidence(
   }
   if (
     !f.value.trim() ||
-    f.value.length > 4000 ||
+    (f.value.length > 4000 &&
+      !(["daily", "work", "treatment"].includes(field) && f.value === f.quote)) ||
     !f.quote ||
     !source.includes(f.quote)
   )
@@ -41,7 +42,15 @@ export function parseEvidence(
       throw Error("受診の形が合いません。");
     if (f.value !== "unknown") {
       const { yes, no, unclear } = careSignals(f.quote);
-      if (unclear || yes === no) return { value: "unknown", quote: f.quote };
+      if (
+        unclear ||
+        yes === no ||
+        (f.value === "yes" &&
+          /通って/.test(f.quote) &&
+          withoutSchoolAttendance(f.quote) === f.quote &&
+          !withoutSchoolAttendance(source).includes(f.quote))
+      )
+        return { value: "unknown", quote: f.quote };
       if ((f.value === "yes") !== yes)
         throw Error("受診の引用に矛盾があります。");
     }
@@ -56,6 +65,29 @@ function* quoteOffsets(source: string, quote: string) {
     at = source.indexOf(quote, at + 1)
   )
     yield at;
+}
+
+function checkDateQuote(
+  evidence: Evidence,
+  field: string,
+  source: string,
+  excerpt = source,
+  start = 0,
+) {
+  const { value, quote } = evidence;
+  if (!value || (field !== "start" && field !== "end")) return;
+  for (const offset of quoteOffsets(excerpt, quote)) {
+    for (const index of quoteOffsets(quote, value)) {
+      const at = start + offset + index;
+      const after = at + value.length;
+      if (/^\d/.test(value) && /\d/.test(source.charAt(at - 1))) continue;
+      if (/\d$/.test(value) && /\d/.test(source.charAt(after))) continue;
+      if (value.endsWith("年") && source.charAt(after) === "度") continue;
+      if (/\d$/.test(value) && source.startsWith("年度", after)) continue;
+      return;
+    }
+  }
+  throw Error("日付や年度の表記が途中で切れています。");
 }
 
 // 文や行の先頭にある時期の目印を、期間の引用とは別に拾う。
@@ -136,6 +168,8 @@ export function parseExtraction(v: unknown, source: string): Extraction {
           ))
       )
         p[key] = empty();
+      else if (anchored)
+        checkDateQuote(p[key], key, source, p.sourceQuote, start);
     }
   }
   const unassigned: string[] = [];
@@ -165,10 +199,12 @@ export function parsePatches(
     if (!a || seen.has(a.eventId + ":" + a.field))
       throw Error("回答の対象が合いません。");
     seen.add(a.eventId + ":" + a.field);
+    const evidence = parseEvidence(x.evidence, a.field, a.text);
+    checkDateQuote(evidence, a.field, a.text);
     return {
       eventId: a.eventId,
       field: a.field,
-      evidence: parseEvidence(x.evidence, a.field, a.text),
+      evidence,
     };
   });
 }

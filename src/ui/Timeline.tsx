@@ -60,7 +60,7 @@ export function Timeline({
           </li>
         )}
         {gaps.filter((q) => q.code === "leading-gap").map(gap)}
-        {events.map((p, i) => (
+        {events.map((p) => (
           <li className="timeline-group" key={p.id}>
             <ol>
               {gaps
@@ -72,7 +72,7 @@ export function Timeline({
                   aria-pressed={selected === p.id}
                   onClick={() => select(p.id)}
                 >
-                  <span className="timeline-index">期間 {i + 1}</span>
+                  <span className="timeline-index">期間 {p.id.slice(1)}</span>
                   <span>{periodName(p)}</span>
                   <span className="small">
                     {p.care.value === "yes"

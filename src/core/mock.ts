@@ -7,7 +7,16 @@ import {
   type Field,
 } from "./types";
 export const datePattern =
-  /(?:昭和|平成|令和)(?:元|\d{1,2})年(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}年(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|現在|今日/g;
+  /(?:昭和|平成|令和)(?:元|\d{1,2})年(?!度)(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}年(?!度)(?:\d{1,2}月)?(?:\d{1,2}日)?|\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|現在|今日/g;
+function dateRange(text: string) {
+  const [first, second] = text.matchAll(datePattern);
+  if (!first) return {};
+  const after = first.index + first[0].length;
+  if (/^\s*まで/.test(text.slice(after))) return { end: first[0] };
+  if (second && /から|〜|～|~/.test(text.slice(after, second.index)))
+    return { start: first[0], end: second[0] };
+  return { single: first[0] };
+}
 function care(s: string) {
   const { yes, no, unclear } = careSignals(s);
   return {
@@ -15,14 +24,18 @@ function care(s: string) {
     quote: s,
   };
 }
+export const clearsField = (text: string) =>
+  /^(?:分からない|わからない|不明|覚えていない|空欄にする)$/.test(
+    text.trim(),
+  );
 export function mockField(text: string, field: Field) {
   const s = text.trim();
-  if (/^(分からない|わからない|不明|覚えていない|空欄にする)$/.test(s))
-    return empty();
+  if (clearsField(s)) return empty();
   if (field === "care") return care(s);
   if (field === "start" || field === "end") {
-    const ds = s.match(datePattern) || [];
-    return ds[0] ? evidence(ds[0]) : empty();
+    const dates = dateRange(s);
+    const value = dates[field] ?? dates.single;
+    return value ? evidence(value) : empty();
   }
   return evidence(s);
 }
@@ -45,26 +58,12 @@ export function mockExtract(text: string) {
     throw Error("期間が多すぎます。60件以内に分けて整理してください。");
   return {
     events: unique.map((s, i) => {
-      const dates = [...s.matchAll(datePattern)];
-      const first = dates[0];
-      const second = dates[1];
-      const start =
-        first && first[0] !== "現在" && first[0] !== "今日"
-          ? evidence(first[0])
-          : empty();
-      const between =
-        first && second
-          ? s.slice(
-              (first.index ?? 0) + first[0].length,
-              (second.index ?? 0) + second[0].length,
-            )
-          : "";
-      const end =
-        second && /(?:から|〜|～|~)/.test(between)
-          ? evidence(second[0])
-          : first && /^(現在|今日)$/.test(first[0])
-            ? evidence(first[0])
-            : empty();
+      const dates = dateRange(s);
+      const from = dates.start ?? dates.single;
+      const current = from === "現在" || from === "今日";
+      const to = dates.end ?? (current ? dates.single : undefined);
+      const start = from && !current ? evidence(from) : empty();
+      const end = to ? evidence(to) : empty();
       const clauses = [...s.matchAll(/[^。；;、]+/g)];
       const find = (re: RegExp) => {
         const matches = clauses.filter((c) => re.test(c[0]));
