@@ -34,10 +34,11 @@ export function analyze(events: Period[], ctx: Context): Analysis {
     a: parseDate(p.start.value, ctx.today),
     b: parseDate(p.end.value, ctx.today),
   }));
-  const sorted = dated.every((x) => x.a)
+  const complete = dated.every((x) => x.a && x.b);
+  const sorted = complete
     ? [...dated].sort((a, b) => a.a!.min - b.a!.min)
     : dated;
-  if (dated.some((x) => !x.a))
+  if (!complete)
     add(
       "order-unknown",
       "日付が不明な期間があります。順番を推測せず入力順に残しています。年月順になっているか確かめてください。",
@@ -201,7 +202,9 @@ export function analyze(events: Period[], ctx: Context): Analysis {
     if (first && a && p.care.value === "yes" && a.max < first.min)
       add(
         "before-first",
-        `${p.id}：入力した初診日より前に受診があります。同じ病気の受診か、初診日の記憶かを確かめてください。`,
+        b && b.max < first.min
+          ? `${p.id}：入力した初診日より前に受診があります。同じ病気の受診か、初診日の記憶かを確かめてください。`
+          : `${p.id}：この期間は入力した初診日より前に始まっています。初診日より前にも同じ病気の受診があったか確かめてください。`,
         p,
         undefined,
         "review",

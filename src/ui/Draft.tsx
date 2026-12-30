@@ -7,7 +7,7 @@ import {
   type Field,
 } from "../core/types";
 import { splitSuggestion } from "../core/dates";
-import type { State } from "../client/storage";
+import { editTextKey, type State } from "../client/storage";
 import { BackFields, activities } from "./BackFields";
 import { Icon } from "./Icon";
 import { sources } from "../core/sources";
@@ -34,9 +34,9 @@ function PeriodCard({
   const field: Field = fields.includes(candidate as Field)
     ? (candidate as Field)
     : "start";
-  const text = answers[`edit-text-${p.id}`] || "";
-  const setText = (value: string) =>
-    saveAnswer({ [`edit-text-${p.id}`]: value });
+  const textKey = editTextKey(p.id, field);
+  const text = answers[textKey] || "";
+  const setText = (value: string) => saveAnswer({ [textKey]: value });
   const splits = splitSuggestion(p.start.value, p.end.value, today);
   return (
     <article className="period" id={`period-${p.id}`}>
@@ -105,7 +105,6 @@ function PeriodCard({
             onChange={(e) => {
               saveAnswer({
                 [`edit-field-${p.id}`]: e.target.value,
-                [`edit-text-${p.id}`]: "",
               });
             }}
           >
@@ -148,6 +147,7 @@ export function Draft({
   remove,
   add,
   selected,
+  review,
   restart,
   writeOwn,
 }: {
@@ -159,6 +159,7 @@ export function Draft({
   remove: (id: string) => void;
   add: () => void;
   selected: string;
+  review: () => void;
   restart: () => void;
   writeOwn: () => void;
 }) {
@@ -258,12 +259,9 @@ export function Draft({
           </tbody>
         </table>
         {state.unassigned.length > 0 && (
-          <section
-            className="notice no-print"
-            aria-labelledby="unassigned-history"
-          >
+          <section className="notice" aria-labelledby="unassigned-history">
             <h2 id="unassigned-history">期間に結びつけられなかった原文</h2>
-            <p>
+            <p className="no-print">
               どの期間の経過かを確かめ、必要に応じて下の欄から追記してください。
             </p>
             {state.unassigned.map((fragment, i) => (
@@ -446,7 +444,7 @@ export function Draft({
               AIによる文章整理（ことばの言い換え・要約）とは別の自動チェックです。
             </p>
           </div>
-          <button className="no-print" onClick={() => change({ step: 1 })}>
+          <button className="no-print" onClick={review}>
             ひとつずつ確認する →
           </button>
           {gapIssues(issues).map((q) => (

@@ -290,3 +290,28 @@ describe("OpenAI互換provider", () => {
   it("鍵がない本番はmockに黙って変えない", () =>
     expect(() => createProvider({ ...env, AI_API_KEY: "" })).toThrow());
 });
+
+it("出力上限で中断した応答は完全なJSONでも使わない", async () => {
+  const op = { kind: "extract", text: "合成文" } as const;
+  const read = (reason: string | null) =>
+    createProvider(
+      {
+        AI_PROVIDER: "openai",
+        AI_BASE_URL: "https://ai.example/v1",
+        AI_MODEL: "configured-model",
+        AI_API_KEY: "test-placeholder",
+      },
+      async () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: reason,
+              message: { content: '{"events":[]}' },
+            },
+          ],
+        }),
+    ).complete(op, false);
+  await expect(read("length")).resolves.toBeNull();
+  await expect(read("content_filter")).resolves.toBeNull();
+  await expect(read(null)).resolves.toEqual({ events: [] });
+});

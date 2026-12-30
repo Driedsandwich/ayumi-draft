@@ -1,7 +1,7 @@
 import { labels, type Field } from "../core/types";
 import { periodName } from "./Timeline";
 import { samples } from "../config/samples";
-import type { State } from "../client/storage";
+import { editTextKey, type State } from "../client/storage";
 import { CostNotice } from "./CostNotice";
 export function Input({
   state,
@@ -22,18 +22,17 @@ export function Input({
 }) {
   const selectedPeriod = state.events.find((p) => p.id === selected);
   const fieldKey = `edit-field-${selected}`;
-  const textKey = `edit-text-${selected}`;
   const selectedField = ["daily", "work", "treatment"].includes(
     state.answers[fieldKey],
   )
     ? (state.answers[fieldKey] as Field)
     : "daily";
+  const textKey = editTextKey(selected, selectedField);
   const updateAnswer = (key: string, value: string) =>
     change({
       answers: {
         ...state.answers,
         [fieldKey]: selectedField,
-        ...(key === fieldKey ? { [textKey]: "" } : {}),
         [key]: value,
       },
     });

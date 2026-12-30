@@ -318,6 +318,10 @@ test("下書きに未確認の欄と割り当てていない原文を表示す�
     await expect(page.locator(".period").last()).toContainText("北医院");
     if (i === 0) await page.reload();
   }
+  await page.emulateMedia({ media: "print" });
+  await expect(unassigned).toBeVisible();
+  await expect(unassigned.locator("blockquote")).toContainText(middle);
+  await expect(unassigned.getByText(/下の欄から追記/)).toBeHidden();
 });
 
 const firstDestination = "https://first-test.example";
@@ -540,4 +544,263 @@ test("中止後の遅い応答で削除内容が復活しない", async ({ page 
   await expect(
     page.getByRole("button", { name: "3 様式の順の下書きを見る" }),
   ).toBeDisabled();
+});
+
+async function showDraft(page: Page, text = source) {
+  await page.goto("/");
+  await page.getByLabel("経過の文").fill(text);
+  await organize(page);
+  await page.getByRole("button", { name: "下書きを見る →" }).click();
+}
+
+async function openPeriodEditor(page: Page) {
+  const card = page.locator(".period").first();
+  await card.getByText("この期間の内容を直す", { exact: true }).click();
+  return card;
+}
+
+const mockSubmit = (page: Page) =>
+  page.getByRole("button", { name: /この内容で整理する/ });
+
+test("保存を読み込めなかったとき設定だけで前の経過を上書きしない", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    ({ key, state }) => {
+      if (sessionStorage.getItem("configured")) return;
+      sessionStorage.setItem("configured", "yes");
+      localStorage.setItem(key, JSON.stringify(state));
+      const getItem = Storage.prototype.getItem;
+      let failed = false;
+      Storage.prototype.getItem = function (item) {
+        if (item === key && this === localStorage && !failed) {
+          failed = true;
+          throw new Error("read temporarily unavailable");
+        }
+        return getItem.call(this, item);
+      };
+    },
+    { key: storageKey, state: { ...fresh(), text: source } },
+  );
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("読み込めませんでした");
+  await page.getByText("分かっている情報を添える（空欄でも進めます）").click();
+  const hospital = page.getByLabel("現在の医療機関");
+  await hospital.fill("新しい医院");
+  const storedText = () =>
+    page.evaluate(
+      (key) => JSON.parse(localStorage.getItem(key)!).text,
+      storageKey,
+    );
+  expect(await storedText()).toBe(source);
+  const history = page.getByLabel("経過の文");
+  await history.fill("新しく書く経過");
+  await expect.poll(storedText).toBe("新しく書く経過");
+  await history.fill("");
+  await expect.poll(storedText).toBe("");
+  await page.reload();
+  await page.getByText("分かっている情報を添える（空欄でも進めます）").click();
+  await expect(hospital).toHaveValue("新しい医院");
+});
+
+test("別の窓で消した下書きが開いたままの窓に残らない", async ({
+  page,
+  context,
+}) => {
+  await showDraft(page);
+  const other = await context.newPage();
+  await other.goto("/");
+  await expect(other.locator(".period")).toHaveCount(1);
+  page.on("dialog", (d) => d.accept());
+  await openSettings(page);
+  await page.getByRole("button", { name: "保存した内容を消す" }).click();
+  await expect(other.getByLabel("経過の文")).toHaveValue("");
+  await expect(other.locator(".period")).toHaveCount(0);
+  await other.reload();
+  await expect(other.getByLabel("経過の文")).toHaveValue("");
+});
+
+test("期間の書きかけが欄を移っても残る", async ({ page }) => {
+  await showDraft(page);
+  let card = await openPeriodEditor(page);
+  await card.getByLabel("直す欄").selectOption("work");
+  await card
+    .getByLabel("本人の言葉で書き直す")
+    .fill("午前中だけ仕事をした。書きかけ");
+  await card.getByLabel("直す欄").selectOption("treatment");
+  await card.getByLabel("本人の言葉で書き直す").fill("薬を変えた。書きかけ");
+  await page.reload();
+  card = await openPeriodEditor(page);
+  await card.getByLabel("直す欄").selectOption("work");
+  await expect(card.getByLabel("本人の言葉で書き直す")).toHaveValue(
+    "午前中だけ仕事をした。書きかけ",
+  );
+  await card.getByLabel("直す欄").selectOption("treatment");
+  await expect(card.getByLabel("本人の言葉で書き直す")).toHaveValue(
+    "薬を変えた。書きかけ",
+  );
+  await page.evaluate((key) => {
+    const saved = JSON.parse(localStorage.getItem(key)!);
+    saved.step = 0;
+    saved.answers = {
+      "edit-field-e1": "work",
+      "edit-text-e1": "以前の版で書きかけた仕事の文",
+    };
+    localStorage.setItem(key, JSON.stringify(saved));
+  }, storageKey);
+  await page.reload();
+  await page.locator("#timeline .timeline-index").first().click();
+  await expect(page.getByLabel("この期間の経過")).toHaveValue(
+    "以前の版で書きかけた仕事の文",
+  );
+});
+
+test("削除した期間の書きかけを追記した期間へ引き継がない", async ({ page }) => {
+  await showDraft(page);
+  const card = await openPeriodEditor(page);
+  await card.getByLabel("直す欄").selectOption("work");
+  await card.getByLabel("本人の言葉で書き直す").fill("消した期間だけの仕事");
+  page.on("dialog", (d) => d.accept());
+  await card.getByRole("button", { name: "この期間を削除" }).click();
+  await page.getByText("抜けている期間を追記する", { exact: true }).click();
+  await page.getByLabel("追記する経過").fill("2024年は、別の仕事をしていた。");
+  await page.getByRole("button", { name: "追記を確かめる" }).click();
+  await mockSubmit(page).click();
+  await expect(card).toContainText("別の仕事");
+  const newCard = await openPeriodEditor(page);
+  await expect(newCard.getByLabel("直す欄")).toHaveValue("start");
+  await expect(newCard.getByLabel("本人の言葉で書き直す")).toHaveValue("");
+});
+
+test("空白について回答しても別の追記の書きかけが消えない", async ({ page }) => {
+  await showDraft(
+    page,
+    "2020年4月1日から2022年1月31日まで、青葉医院に通院していた。",
+  );
+  await page.getByText("抜けている期間を追記する", { exact: true }).click();
+  const extra = "追記にだけ書いた生活の様子";
+  await page.getByLabel("追記する経過").fill(extra);
+  await page.getByRole("button", { name: /ひとつずつ確認する/ }).click();
+  await showQuestion(page, "最後の期間から現在までの様子を追記してください");
+  await page
+    .getByLabel(/この間の経過/)
+    .fill("2022年2月1日から現在まで、受診していなかった。");
+  await page.getByRole("button", { name: /この回答を確かめる/ }).click();
+  await mockSubmit(page).click();
+  await page.getByRole("button", { name: "下書きを見る →" }).click();
+  await expect(page.locator(".period")).toHaveCount(2);
+  const answers = await page.evaluate(
+    (key) => JSON.parse(localStorage.getItem(key)!).answers,
+    storageKey,
+  );
+  expect(Object.values(answers)).not.toContain(
+    "2022年2月1日から現在まで、受診していなかった。",
+  );
+  await page.getByText("抜けている期間を追記する", { exact: true }).click();
+  await expect(page.getByLabel("追記する経過")).toHaveValue(extra);
+});
+
+test("読めない終了日の書き直しで既存の日付を消さない", async ({ page }) => {
+  await showDraft(page);
+  const card = await openPeriodEditor(page);
+  await card.getByLabel("直す欄").selectOption("end");
+  await card.getByLabel("本人の言葉で書き直す").fill("次の夏休みのころ");
+  await card.getByRole("button", { name: "変更内容を確かめる" }).click();
+  await mockSubmit(page).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "今の下書きと入力は残っています",
+  );
+  await expect(card.getByRole("heading")).toContainText("現在");
+  await expect(card.getByLabel("本人の言葉で書き直す")).toHaveValue(
+    "次の夏休みのころ",
+  );
+});
+
+test("終了日を丁寧に空欄と指定して消せる", async ({ page }) => {
+  await showDraft(page);
+  const card = await openPeriodEditor(page);
+  await card.getByLabel("直す欄").selectOption("end");
+  await card.getByLabel("本人の言葉で書き直す").fill("空欄にしてください。");
+  await card.getByRole("button", { name: "変更内容を確かめる" }).click();
+  await mockSubmit(page).click();
+  await page.getByRole("button", { name: "下書きを見る →" }).click();
+  await expect(card.getByRole("heading")).toContainText("終わりは未確認");
+});
+
+test("書き直しへの空のAI応答で今の仕事の記述を消さない", async ({ page }) => {
+  await page.route("**/api/analyze", (route) =>
+    route.fulfill({
+      json:
+        route.request().method() === "GET"
+          ? { provider: "openai", destination: firstDestination }
+          : {
+              data: [
+                {
+                  eventId: "e1",
+                  field: "work",
+                  evidence: { value: null, quote: "" },
+                },
+              ],
+              provider: "openai",
+              calls: 1,
+            },
+    }),
+  );
+  await showDraft(page);
+  await openSettings(page);
+  await page.getByLabel("整理の方法").selectOption("live");
+  const card = await openPeriodEditor(page);
+  await card.getByLabel("直す欄").selectOption("work");
+  await card.getByLabel("本人の言葉で書き直す").fill("一日二時間だけ勤務した");
+  await card.getByRole("button", { name: "変更内容を確かめる" }).click();
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: /^AI で読む/ }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "今の下書きと入力は残っています",
+  );
+  await expect(card).toContainText("仕事は休んでいる");
+  await expect(card.getByLabel("本人の言葉で書き直す")).toHaveValue(
+    "一日二時間だけ勤務した",
+  );
+});
+
+test("同意したあとに本文を書き直すと新しい文を確認し直す", async ({ page }) => {
+  await page.route("**/api/analyze", (route) =>
+    route.fulfill({
+      json: { provider: "openai", destination: firstDestination },
+    }),
+  );
+  const panel = await restoreLivePanel(page);
+  await panel.getByRole("checkbox").check();
+  const revised = source + "現在は在宅で仕事をしている。";
+  await page.getByLabel("経過の文").fill(revised);
+  await expect(panel).toHaveCount(0);
+  await page.getByRole("button", { name: "内容を確認して進む" }).click();
+  await expect(panel).toContainText(revised);
+  await expect(panel.getByRole("checkbox")).not.toBeChecked();
+});
+
+test("日付順に並べても一覧と下書きで同じ期間番号を使う", async ({ page }) => {
+  await showDraft(
+    page,
+    `${source}\n2020年4月1日から2023年3月31日まで、北医院に通院した。`,
+  );
+  const displayed = page.locator("#timeline .timeline-index");
+  const cards = page.locator(".period-title .tag");
+  expect(await displayed.allTextContents()).toEqual(
+    await cards.allTextContents(),
+  );
+  await expect(cards).toHaveText(["期間 2", "期間 1"]);
+});
+
+test("すべて後に回した聞き返しを下書きから再開できる", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("経過の文").fill(source);
+  await organize(page);
+  const defer = page.getByRole("button", { name: "今は分からない・後で確認" });
+  await expect(defer).toBeVisible();
+  while (await defer.count()) await defer.click();
+  await page.getByRole("button", { name: "下書きを見る →" }).click();
+  await page.getByRole("button", { name: /ひとつずつ確認する/ }).click();
+  await expect(page.locator(".question")).toHaveCount(1);
 });
